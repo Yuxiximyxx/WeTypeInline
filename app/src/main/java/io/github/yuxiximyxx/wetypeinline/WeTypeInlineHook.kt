@@ -353,8 +353,7 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
         val spec = InlinePresentationSpec.Builder(
             Size(dp(service, 120), dp(service, 44)),
             Size(dp(service, 420), dp(service, 52)),
-            styles,
-        ).build()
+        ).setStyle(styles).build()
         // 注：hostInputToken 由系统在分发请求时自己附上，
         // Builder 没有这个口（API 定案，首版编译报错后确认）。
         val request = InlineSuggestionsRequest.Builder(listOf(spec))
