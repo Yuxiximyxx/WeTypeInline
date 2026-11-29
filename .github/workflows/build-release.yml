@@ -40,9 +40,9 @@ jobs:
       - name: Build release
         env:
           WETYPEINLINE_KEYSTORE_FILE: ${{ runner.temp }}/wetypeinline.jks
-          WETYPEINLINE_STORE_PASSWORD: <redacted>
+          WETYPEINLINE_STORE_PASSWORD: ${{ secrets.WETYPEINLINE_STORE_PASSWORD }}
           WETYPEINLINE_KEY_ALIAS: ${{ secrets.WETYPEINLINE_KEY_ALIAS }}
-          WETYPEINLINE_KEY_PASSWORD: <redacted>
+          WETYPEINLINE_KEY_PASSWORD: ${{ secrets.WETYPEINLINE_KEY_PASSWORD }}
         run: bash ./gradlew :app:assembleRelease --stacktrace
 
       - name: Collect APK
