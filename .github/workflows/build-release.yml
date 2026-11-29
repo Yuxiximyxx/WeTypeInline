@@ -1,0 +1,105 @@
+name: Build & Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          echo "sdkmanager=$SDKMANAGER ANDROID_HOME=$ANDROID_HOME"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" 2>&1 | tail -3
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+
+      - name: Prepare keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.WETYPEINLINE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "WETYPEINLINE_KEYSTORE_BASE64 未配置"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/wetypeinline.jks"
+          ls -lh "$RUNNER_TEMP/wetypeinline.jks"
+
+      - name: Build release
+        env:
+          WETYPEINLINE_KEYSTORE_FILE: ${{ runner.temp }}/wetypeinline.jks
+          WETYPEINLINE_STORE_PASSWORD: <redacted>
+          WETYPEINLINE_KEY_ALIAS: ${{ secrets.WETYPEINLINE_KEY_ALIAS }}
+          WETYPEINLINE_KEY_PASSWORD: <redacted>
+        run: bash ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "release apk: $SRC"
+          cp "$SRC" dist/WeTypeInline-1.0.0-release.apk
+          ls -lh dist
+
+      - name: Verify signature
+        run: |
+          SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$SDK/apksigner" verify --print-certs dist/WeTypeInline-1.0.0-release.apk
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wetypeinline-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: WeTypeInline 1.0.0 — 微信输入法内联填充首版
+          body: |
+            ## 微信输入法内联填充 1.0.0
+
+            给微信输入法（4.0.1）补上 Android 内联自动
+            填充：Monica 的填充建议直接显示在输入法候
+            选区的横向条里，点一下即填充。
+
+            为什么需要它：微信输入法的服务声明里没有
+            supportsInlineSuggestions，系统不会把填充
+            建议递给它；它自己也没实现内联回调。本模块
+            双进程补齐，全走框架类、不碰微信内部实现：
+            系统框架侧把微信输入法的内联闸门打开，输入
+            法侧补上请求与渲染。建议内容由 Monica 生成、
+            点击由系统框架完成填充，模块不接触密码。
+
+            使用前三步：
+            1. 在 LSPosed 里给本模块勾选「系统框架」和
+               「微信输入法」两个作用域；
+            2. 软重启一次，让 system_server 加载系统侧
+               hook（软重启不掉 root）；
+            3. 把 Monica 设为系统自动填充服务，并在
+               Monica 里打开「内嵌建议」。
+
+            然后在任意登录页点账号/密码框，建议应出现在
+            键盘上方候选条里。
+
+            诊断：LSPosed 日志搜 [WeTypeInline]，分层
+            记录闸门命中、请求构建、建议到达与渲染；
+            另有 /sdcard/Download/WeTypeInline/hook.log。
+
+            关闭办法：设置页关总开关，或在 LSPosed 里
+            停用模块后软重启，即恢复原样。
+          files: dist/*.apk

@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">微信输入法内联填充</string>
+    <string name="app_subtitle">给微信输入法补上内联自动填充，让 Monica 的建议显示在候选区</string>
+
+    <!-- 作用域：系统框架（system_server，补 InputMethodInfo 内联
+         闸门）+ 微信输入法（补内联回调与候选区渲染）+ 本应用
+         （LSPosed 惯例，设置页自身无 hook 行为） -->
+    <string-array name="xposedscope">
+        <item>android</item>
+        <item>com.tencent.wetype</item>
+        <item>io.github.yuxiximyxx.wetypeinline</item>
+    </string-array>
+</resources>
