@@ -2,9 +2,8 @@ package io.github.yuxiximyxx.wetypeinline
 
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
-import android.os.IBinder
 import android.os.LocaleList
-import android.service.autofill.InlinePresentationSpec
+import android.widget.inline.InlinePresentationSpec
 import android.util.Size
 import android.view.View
 import android.view.ViewGroup
@@ -321,27 +320,6 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
         }
     }
 
-    /** IME 窗口令牌：内联请求要带上，取不到就留空（记日志）。 */
-    private fun hostInputToken(service: InputMethodService): IBinder? {
-        try {
-            val dialog = XposedHelpers.callMethod(service, "getWindow")
-            val window = XposedHelpers.callMethod(dialog, "getWindow")
-            val attrs = XposedHelpers.callMethod(window, "getAttributes")
-            val token = XposedHelpers.getObjectField(attrs, "token") as? IBinder
-            if (token != null) return token
-        } catch (t: Throwable) {
-            // 继续兜底
-        }
-        return try {
-            val dialog = XposedHelpers.getObjectField(service, "mWindow")
-            val window = XposedHelpers.callMethod(dialog, "getWindow")
-            val decor = XposedHelpers.callMethod(window, "getDecorView") as? View
-            decor?.windowToken
-        } catch (t: Throwable) {
-            null
-        }
-    }
-
     private fun buildInlineRequest(service: InputMethodService): InlineSuggestionsRequest {
         // 样式必须含 androidx v1 模板版本，填充服务（Monica）靠
         // UiVersions 校验；颜色取中性深灰芯片，日夜键盘都可读。
@@ -377,15 +355,14 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
             Size(dp(service, 420), dp(service, 52)),
             styles,
         ).build()
-        val token = hostInputToken(service)
-        val builder = InlineSuggestionsRequest.Builder(listOf(spec))
+        // 注：hostInputToken 由系统在分发请求时自己附上，
+        // Builder 没有这个口（API 定案，首版编译报错后确认）。
+        val request = InlineSuggestionsRequest.Builder(listOf(spec))
             .setMaxSuggestionCount(6)
             .setSupportedLocales(LocaleList.getDefault())
-        if (token != null) {
-            builder.setHostInputToken(token)
-        }
-        diag("request built (hostToken=${token != null})")
-        return builder.build()
+            .build()
+        diag("request built")
+        return request
     }
 
     /** 把一批建议渲染进候选条；返回是否已消费这批响应。 */
