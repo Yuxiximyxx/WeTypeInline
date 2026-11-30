@@ -26,7 +26,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 
 /**
- * 微信输入法 × Monica 内联填充（v1.0.0）。
+ * 微信输入法 × Monica 内联填充（v1.0.1）。
  *
  * 背景与定案（2026-11-30，证据在 ~/workspace/wetype-inline）：
  * - Monica 的填充服务是标准实现且声明 supportsInlineSuggestions，
@@ -139,51 +139,111 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
             diag("gate FAILED: InputMethodInfo not found")
             return
         }
-        // getter：所有「这个输入法支不支持内联」的判定都过这里
-        XposedHelpers.findAndHookMethod(
-            clazz, "supportsInlineSuggestions",
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    try {
-                        val pkg = XposedHelpers.callMethod(
-                            param.thisObject, "getPackageName",
-                        ) as? String
-                        if (pkg == WETYPE_PACKAGE && gateEnabled()) {
-                            param.result = true
-                            val now = System.currentTimeMillis()
-                            if (now - lastGateLogTime > 10_000L) {
-                                lastGateLogTime = now
-                                diag("gate hit: supportsInlineSuggestions(WeType)=true")
+        // 诊断转储：字段侧到底有没有 Inline 字段
+        try {
+            val fields = clazz.declaredFields
+                .filter { it.name.contains("Inline") }.map { it.name }
+            diag("gate: InputMethodInfo Inline fields: $fields")
+        } catch (t: Throwable) {
+            // ignore
+        }
+        // 构造后翻字段（主路径，先装且独立隔离）：IMMS 构造时从
+        // XML 读入该字段，构造后置 true，缓存对象即带 true
+        try {
+            XposedBridge.hookAllConstructors(
+                clazz,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            val pkg = XposedHelpers.callMethod(
+                                param.thisObject, "getPackageName",
+                            ) as? String
+                            if (pkg == WETYPE_PACKAGE) {
+                                XposedHelpers.setBooleanField(
+                                    param.thisObject,
+                                    "mSupportsInlineSuggestions", true,
+                                )
+                                diag("gate: InputMethodInfo(WeType) field flipped to true")
                             }
+                        } catch (t: Throwable) {
+                            // 字段名对不上则靠 getter 路径
                         }
-                    } catch (t: Throwable) {
-                        // 放行原逻辑
                     }
-                }
-            },
-        )
-        // 构造后翻字段：防有判定直读字段绕开 getter
-        XposedBridge.hookAllConstructors(
-            clazz,
-            object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val pkg = XposedHelpers.callMethod(
-                            param.thisObject, "getPackageName",
-                        ) as? String
-                        if (pkg == WETYPE_PACKAGE) {
-                            XposedHelpers.setBooleanField(
-                                param.thisObject, "mSupportsInlineSuggestions", true,
-                            )
-                            diag("gate: InputMethodInfo(WeType) field flipped to true")
+                },
+            )
+            diag("gate: ctor field-flip hook installed")
+        } catch (t: Throwable) {
+            diag("gate ctor install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
+        // getter（双保险）：v1.0.0 用 findAndHookMethod 的 exact
+        // 解析在本机框架上找不到这个方法，NoSuchMethodError 还把
+        // 排在它后面的构造 hook 一起带崩。改反射枚举实际方法挂钩
+        try {
+            val getters = findAllMethods(clazz, "supportsInlineSuggestions")
+            if (getters.isEmpty()) {
+                diag("gate: getter NOT FOUND; dump: ${inlineMethodDump(clazz)}")
+            }
+            for (m in getters) {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        try {
+                            val pkg = XposedHelpers.callMethod(
+                                param.thisObject, "getPackageName",
+                            ) as? String
+                            if (pkg == WETYPE_PACKAGE && gateEnabled()) {
+                                param.result = true
+                                val now = System.currentTimeMillis()
+                                if (now - lastGateLogTime > 10_000L) {
+                                    lastGateLogTime = now
+                                    diag("gate hit: supportsInlineSuggestions(WeType)=true")
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            // 放行原逻辑
                         }
-                    } catch (t: Throwable) {
-                        // 字段名对不上只记一次也罢，getter 仍是主路径
                     }
-                }
-            },
-        )
+                })
+                diag("gate: getter hook installed on ${m.declaringClass.name}")
+            }
+        } catch (t: Throwable) {
+            diag("gate getter install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
         diag("gate installed in system_server (module ${BuildConfig.VERSION_NAME})")
+    }
+
+    /** 类及父类链上全部同名声明方法（绕开 exact 名称解析）。 */
+    private fun findAllMethods(
+        clazz: Class<*>, name: String,
+    ): List<java.lang.reflect.Method> {
+        val out = mutableListOf<java.lang.reflect.Method>()
+        var c: Class<*>? = clazz
+        while (c != null && c != Any::class.java) {
+            for (m in c.declaredMethods) {
+                if (m.name == name) out.add(m)
+            }
+            c = c.superclass
+        }
+        return out
+    }
+
+    /** 诊断转储：类及父类上名字带 Inline 的方法清单。 */
+    private fun inlineMethodDump(clazz: Class<*>): String {
+        val names = sortedSetOf<String>()
+        var c: Class<*>? = clazz
+        while (c != null && c != Any::class.java) {
+            for (m in c.declaredMethods) {
+                if (m.name.contains("Inline")) {
+                    val params = m.parameterTypes.joinToString { it.simpleName }
+                    names.add("${c.simpleName}.${m.name}($params)")
+                }
+            }
+            c = c.superclass
+        }
+        return if (names.isEmpty()) {
+            "no Inline* methods at all"
+        } else {
+            names.joinToString("; ")
+        }
     }
 
     // ---------------- 输入法侧：请求 / 渲染 ----------------
@@ -194,79 +254,124 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
     private fun installImeHooks() {
         val ims = InputMethodService::class.java
 
-        XposedHelpers.findAndHookMethod(
-            ims, "onCreateCandidatesView",
-            object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        if (param.result == null) {
+        // 每个 hook 独立隔离安装：v1.0.0 里 onCreateInlineSuggestionsRequest
+        // 的 exact 解析抛 NoSuchMethodError，把排在它后面的响应/清理
+        // hook 全部带崩，一个都没装上
+        try {
+            XposedHelpers.findAndHookMethod(
+                ims, "onCreateCandidatesView",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            if (param.result == null) {
+                                val service = param.thisObject as InputMethodService
+                                param.result = ensureStrip(service)
+                                diag("candidates strip provided via onCreateCandidatesView")
+                            }
+                        } catch (t: Throwable) {
+                            diag("onCreateCandidatesView hook error: ${t.javaClass.name}: ${t.message}")
+                        }
+                    }
+                },
+            )
+            diag("ime: candidates hook installed")
+        } catch (t: Throwable) {
+            diag("ime candidates install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
+
+        // 内联请求：反射枚举实际方法再挂钩，找不到就转储方法清单
+        try {
+            val reqMethods = findAllMethods(ims, "onCreateInlineSuggestionsRequest")
+            if (reqMethods.isEmpty()) {
+                diag("ime: request method NOT FOUND; dump: ${inlineMethodDump(ims)}")
+            }
+            for (m in reqMethods) {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
                             val service = param.thisObject as InputMethodService
-                            param.result = ensureStrip(service)
-                            diag("candidates strip provided via onCreateCandidatesView")
+                            param.result = buildInlineRequest(service)
+                        } catch (t: Throwable) {
+                            diag("request build FAILED: ${t.javaClass.name}: ${t.message}")
                         }
-                    } catch (t: Throwable) {
-                        diag("onCreateCandidatesView hook error: ${t.javaClass.name}: ${t.message}")
                     }
-                }
-            },
-        )
+                })
+                diag("ime: request hook installed on ${m.declaringClass.name}")
+            }
+        } catch (t: Throwable) {
+            diag("ime request install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
 
-        XposedHelpers.findAndHookMethod(
-            ims, "onCreateInlineSuggestionsRequest",
-            object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val service = param.thisObject as InputMethodService
-                        param.result = buildInlineRequest(service)
-                    } catch (t: Throwable) {
-                        diag("request build FAILED: ${t.javaClass.name}: ${t.message}")
-                    }
-                }
-            },
-        )
-
-        XposedHelpers.findAndHookMethod(
-            ims, "onInlineSuggestionsResponse", InlineSuggestionsResponse::class.java,
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    try {
-                        val service = param.thisObject as InputMethodService
-                        val response = param.args.getOrNull(0) as? InlineSuggestionsResponse
-                        if (response != null && renderResponse(service, response)) {
-                            param.result = true
+        // 内联响应：同上
+        try {
+            val respMethods = findAllMethods(ims, "onInlineSuggestionsResponse")
+                .filter { it.parameterTypes.size == 1 }
+            if (respMethods.isEmpty()) {
+                diag("ime: response method NOT FOUND; dump: ${inlineMethodDump(ims)}")
+            }
+            for (m in respMethods) {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        try {
+                            val service = param.thisObject as InputMethodService
+                            val response =
+                                param.args.getOrNull(0) as? InlineSuggestionsResponse
+                            if (response != null &&
+                                renderResponse(service, response)
+                            ) {
+                                param.result = true
+                            }
+                        } catch (t: Throwable) {
+                            diag("response hook error: ${t.javaClass.name}: ${t.message}")
                         }
-                    } catch (t: Throwable) {
-                        diag("response hook error: ${t.javaClass.name}: ${t.message}")
                     }
-                }
-            },
-        )
+                })
+                diag("ime: response hook installed on ${m.declaringClass.name}")
+            }
+        } catch (t: Throwable) {
+            diag("ime response install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
 
-        XposedHelpers.findAndHookMethod(
-            ims, "onStartInputView", EditorInfo::class.java, Boolean::class.javaPrimitiveType,
-            object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        clearStrip(param.thisObject as InputMethodService, "onStartInputView")
-                    } catch (t: Throwable) {
-                        // ignore
+        try {
+            XposedHelpers.findAndHookMethod(
+                ims, "onStartInputView",
+                EditorInfo::class.java, Boolean::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            clearStrip(
+                                param.thisObject as InputMethodService,
+                                "onStartInputView",
+                            )
+                        } catch (t: Throwable) {
+                            // ignore
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        } catch (t: Throwable) {
+            diag("ime startInput install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
 
-        XposedHelpers.findAndHookMethod(
-            ims, "onFinishInput",
-            object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        clearStrip(param.thisObject as InputMethodService, "onFinishInput")
-                    } catch (t: Throwable) {
-                        // ignore
+        try {
+            XposedHelpers.findAndHookMethod(
+                ims, "onFinishInput",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            clearStrip(
+                                param.thisObject as InputMethodService,
+                                "onFinishInput",
+                            )
+                        } catch (t: Throwable) {
+                            // ignore
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        } catch (t: Throwable) {
+            diag("ime finishInput install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
 
         diag("ime hooks installed in $WETYPE_PACKAGE (module ${BuildConfig.VERSION_NAME})")
     }
