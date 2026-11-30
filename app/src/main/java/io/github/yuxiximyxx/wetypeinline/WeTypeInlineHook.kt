@@ -26,7 +26,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 
 /**
- * 微信输入法 × Monica 内联填充（v1.0.1）。
+ * 微信输入法 × Monica 内联填充（v1.0.2）。
  *
  * 背景与定案（2026-11-30，证据在 ~/workspace/wetype-inline）：
  * - Monica 的填充服务是标准实现且声明 supportsInlineSuggestions，
@@ -159,11 +159,30 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
                                 param.thisObject, "getPackageName",
                             ) as? String
                             if (pkg == WETYPE_PACKAGE) {
-                                XposedHelpers.setBooleanField(
-                                    param.thisObject,
-                                    "mSupportsInlineSuggestions", true,
-                                )
-                                diag("gate: InputMethodInfo(WeType) field flipped to true")
+                                // API 37 框架已改名（v1.0.1 日志转储
+                                // 定案）：字段是 mInlineSuggestionsEnabled，
+                                // 旧名 mSupportsInlineSuggestions 不存在。
+                                // 新旧双试，翻中哪个记哪个
+                                var flipped: String? = null
+                                for (fieldName in listOf(
+                                    "mInlineSuggestionsEnabled",
+                                    "mSupportsInlineSuggestions",
+                                )) {
+                                    try {
+                                        XposedHelpers.setBooleanField(
+                                            param.thisObject, fieldName, true,
+                                        )
+                                        flipped = fieldName
+                                        break
+                                    } catch (t: Throwable) {
+                                        // 换下一个名字
+                                    }
+                                }
+                                if (flipped != null) {
+                                    diag("gate: InputMethodInfo(WeType) field $flipped flipped to true")
+                                } else {
+                                    diag("gate: InputMethodInfo(WeType) NO inline field could be flipped")
+                                }
                             }
                         } catch (t: Throwable) {
                             // 字段名对不上则靠 getter 路径
@@ -178,10 +197,16 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
         // getter（双保险）：v1.0.0 用 findAndHookMethod 的 exact
         // 解析在本机框架上找不到这个方法，NoSuchMethodError 还把
         // 排在它后面的构造 hook 一起带崩。改反射枚举实际方法挂钩
-        try {
-            val getters = findAllMethods(clazz, "supportsInlineSuggestions")
+        // getter 名同样改了：API 37 是 isInlineSuggestionsEnabled，
+        // 旧名 supportsInlineSuggestions 已不存在（v1.0.1 转储定案）
+        var anyGetterHooked = false
+        for (getterName in listOf(
+            "isInlineSuggestionsEnabled", "supportsInlineSuggestions",
+        )) {
+          try {
+            val getters = findAllMethods(clazz, getterName)
             if (getters.isEmpty()) {
-                diag("gate: getter NOT FOUND; dump: ${inlineMethodDump(clazz)}")
+                diag("gate: getter $getterName NOT FOUND")
             }
             for (m in getters) {
                 XposedBridge.hookMethod(m, object : XC_MethodHook() {
@@ -195,7 +220,7 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
                                 val now = System.currentTimeMillis()
                                 if (now - lastGateLogTime > 10_000L) {
                                     lastGateLogTime = now
-                                    diag("gate hit: supportsInlineSuggestions(WeType)=true")
+                                    diag("gate hit: inlineEnabled(WeType)=true")
                                 }
                             }
                         } catch (t: Throwable) {
@@ -203,10 +228,15 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
                         }
                     }
                 })
-                diag("gate: getter hook installed on ${m.declaringClass.name}")
+                diag("gate: getter hook installed: $getterName on ${m.declaringClass.name}")
+                anyGetterHooked = true
             }
-        } catch (t: Throwable) {
-            diag("gate getter install FAILED: ${t.javaClass.name}: ${t.message}")
+          } catch (t: Throwable) {
+            diag("gate getter $getterName install FAILED: ${t.javaClass.name}: ${t.message}")
+          }
+        }
+        if (!anyGetterHooked) {
+            diag("gate: NO getter hooked; dump: ${inlineMethodDump(clazz)}")
         }
         diag("gate installed in system_server (module ${BuildConfig.VERSION_NAME})")
     }
