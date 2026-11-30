@@ -26,7 +26,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 
 /**
- * 微信输入法 × Monica 内联填充（v1.0.2）。
+ * 微信输入法 × Monica 内联填充（v1.0.3）。
  *
  * 背景与定案（2026-11-30，证据在 ~/workspace/wetype-inline）：
  * - Monica 的填充服务是标准实现且声明 supportsInlineSuggestions，
@@ -94,12 +94,16 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
         try {
             when {
                 lpparam.packageName == "android" &&
-                    lpparam.processName == "android" ->
+                    lpparam.processName == "android" -> {
                     installSystemGate(lpparam)
+                    installSystemTrace(lpparam)
+                }
 
                 lpparam.packageName == WETYPE_PACKAGE &&
-                    lpparam.processName == WETYPE_PACKAGE ->
+                    lpparam.processName == WETYPE_PACKAGE -> {
                     installImeHooks()
+                    installImeTrace()
+                }
             }
         } catch (t: Throwable) {
             diag("handleLoadPackage FAILED: ${t.javaClass.name}: ${t.message}")
@@ -273,6 +277,70 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
             "no Inline* methods at all"
         } else {
             names.joinToString("; ")
+        }
+    }
+
+    // ---------------- 全链路追踪（v1.0.3 诊断） ----------------
+    //
+    // v1.0.2 日志定案：闸门翻中且在填充会话中被查返回 true，但
+    // 系统仍不向 IME 发内联请求，断点在闸门之后。本节把系统侧
+    // 输入法管理/自动填充会话、输入法侧 binder 桩上所有名字带
+    // Inline 的方法调用全打进日志，一轮测试定死断点位置。
+
+    @Volatile
+    private var traceCount = 0
+
+    private fun traceHookAllInlineMethods(clazz: Class<*>, tag: String) {
+        val hooked = mutableListOf<String>()
+        for (m in clazz.declaredMethods) {
+            if (!m.name.contains("Inline", ignoreCase = true)) continue
+            try {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (traceCount < 120) {
+                            traceCount++
+                            diag("trace[$tag]: ${clazz.simpleName}.${m.name} called")
+                        }
+                    }
+                })
+                hooked.add(m.name)
+            } catch (t: Throwable) {
+                diag("trace[$tag]: hook ${clazz.simpleName}.${m.name} FAILED: ${t.message}")
+            }
+        }
+        diag("trace[$tag]: ${clazz.simpleName} inline methods hooked: $hooked")
+    }
+
+    private fun installSystemTrace(lpparam: XC_LoadPackage.LoadPackageParam) {
+        for (name in listOf(
+            "com.android.server.inputmethod.InputMethodManagerService",
+            "com.android.server.inputmethod.AutofillController",
+            "com.android.server.autofill.AutofillManagerServiceImpl",
+            "com.android.server.autofill.Session",
+        )) {
+            try {
+                val c = XposedHelpers.findClassIfExists(
+                    name, lpparam.classLoader,
+                )
+                if (c != null) {
+                    traceHookAllInlineMethods(c, "sys")
+                } else {
+                    diag("trace[sys]: class not found: $name")
+                }
+            } catch (t: Throwable) {
+                diag("trace[sys]: $name FAILED: ${t.javaClass.name}: ${t.message}")
+            }
+        }
+    }
+
+    private fun installImeTrace() {
+        try {
+            traceHookAllInlineMethods(InputMethodService::class.java, "ime")
+            for (inner in InputMethodService::class.java.declaredClasses) {
+                traceHookAllInlineMethods(inner, "ime")
+            }
+        } catch (t: Throwable) {
+            diag("ime trace install FAILED: ${t.javaClass.name}: ${t.message}")
         }
     }
 
