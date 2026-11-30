@@ -44,6 +44,14 @@
         <meta-data
             android:name="xposedscope"
             android:resource="@array/xposedscope" />
+        <service
+            android:name=".InlineRenderService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INLINE_SUGGESTION_RENDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.InlineSuggestionRenderService" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

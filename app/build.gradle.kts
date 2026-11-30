@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.yuxiximyxx.wetypeinline"
         minSdk = 34   // Android 14（MagicOS 8 起，与 HonorShadeClock 一致）
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.1.0"
     }
 
     signingConfigs {
@@ -183,6 +183,10 @@ dependencies {
 
     // 传统 Xposed API（仅编译期引用，运行时由 LSPosed 提供）
     compileOnly("de.robv.android.xposed:api:82")
+
+    // @SystemApi 的 InlineSuggestionRenderService 签名桩
+    // （自制，见 stubs 目录；只参与编译，运行时用框架真类）
+    compileOnly(files("stubs/hidden-api-stubs.jar"))
 
     // 内联建议 v1 样式构建（UiVersions / InlineSuggestionUi）：
     // 造请求时给填充服务校验样式版本与渲染芯片，缺它 Monica 不认

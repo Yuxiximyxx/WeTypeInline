@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/WeTypeInline-1.0.3-release.apk
+          cp "$SRC" dist/WeTypeInline-1.1.0-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/WeTypeInline-1.0.3-release.apk
+          "$SDK/apksigner" verify --print-certs dist/WeTypeInline-1.1.0-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,10 +68,10 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.3
-          name: WeTypeInline 1.0.3 — 全链路追踪诊断版（定位闸门之后的断点）
+          tag_name: v1.1.0
+          name: WeTypeInline 1.1.0 — 自带渲染服务补齐系统缺失件（追踪定案）
           body: |
-            ## 微信输入法内联填充 1.0.3
+            ## 微信输入法内联填充 1.1.0
 
             给微信输入法（4.0.1）补上 Android 内联自动
             填充：Monica 的填充建议直接显示在输入法候

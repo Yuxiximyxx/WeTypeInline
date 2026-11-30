@@ -1,5 +1,6 @@
 package io.github.yuxiximyxx.wetypeinline
 
+import android.content.ComponentName
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.LocaleList
@@ -26,7 +27,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 
 /**
- * 微信输入法 × Monica 内联填充（v1.0.3）。
+ * 微信输入法 × Monica 内联填充（v1.1.0）。
  *
  * 背景与定案（2026-11-30，证据在 ~/workspace/wetype-inline）：
  * - Monica 的填充服务是标准实现且声明 supportsInlineSuggestions，
@@ -70,6 +71,9 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
     companion object {
         private const val TAG = "[WeTypeInline]"
         private const val WETYPE_PACKAGE = "com.tencent.wetype"
+        private const val MODULE_PACKAGE = "io.github.yuxiximyxx.wetypeinline"
+        private const val RENDER_SERVICE_CLASS =
+            "io.github.yuxiximyxx.wetypeinline.InlineRenderService"
         private val LOG_FILE = File("/sdcard/Download/WeTypeInline/hook.log")
 
         fun diag(message: String) {
@@ -96,6 +100,7 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
                 lpparam.packageName == "android" &&
                     lpparam.processName == "android" -> {
                     installSystemGate(lpparam)
+                    installRenderServiceRedirect(lpparam)
                     installSystemTrace(lpparam)
                 }
 
@@ -120,6 +125,9 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
 
     @Volatile
     private var lastGateLogTime = 0L
+
+    @Volatile
+    private var lastRenderLogTime = 0L
 
     /** 总开关（5 秒缓存）；配置缺失/读不到按开。 */
     private fun gateEnabled(): Boolean {
@@ -348,6 +356,60 @@ class WeTypeInlineHook : IXposedHookLoadPackage {
 
     private var stripRowRef: WeakReference<LinearLayout>? = null
     private var stripServiceRef: WeakReference<InputMethodService>? = null
+
+    // ---------------- 渲染服务重定向（v1.1.0） ----------------
+    //
+    // v1.0.3 追踪定案：本机「系统共享服务包」没有提供
+    // InlineSuggestionRenderService，AFMS 每次解析组件都返回
+    // null，Session 在闸门之后以「渲染服务不可用」中止内联、
+    // 只走下拉。这里把组件解析的结果换成本模块自带的渲染
+    // 服务（InlineRenderService），链条其余部分全走系统原路。
+
+    private fun installRenderServiceRedirect(
+        lpparam: XC_LoadPackage.LoadPackageParam,
+    ) {
+        try {
+            val clazz = XposedHelpers.findClassIfExists(
+                "com.android.server.autofill.RemoteInlineSuggestionRenderService",
+                lpparam.classLoader,
+            )
+            if (clazz == null) {
+                diag("render: RemoteInlineSuggestionRenderService not found")
+                return
+            }
+            val methods = findAllMethods(clazz, "getServiceComponentName")
+            if (methods.isEmpty()) {
+                diag("render: getServiceComponentName NOT FOUND")
+                return
+            }
+            for (m in methods) {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            if (gateEnabled()) {
+                                val ours = ComponentName(
+                                    MODULE_PACKAGE, RENDER_SERVICE_CLASS,
+                                )
+                                if (param.result != ours) {
+                                    param.result = ours
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastRenderLogTime > 10_000L) {
+                                        lastRenderLogTime = now
+                                        diag("render: component substituted -> $ours")
+                                    }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            // 放行原结果
+                        }
+                    }
+                })
+                diag("render: redirect hook installed on ${m.declaringClass.name}")
+            }
+        } catch (t: Throwable) {
+            diag("render redirect install FAILED: ${t.javaClass.name}: ${t.message}")
+        }
+    }
 
     private fun installImeHooks() {
         val ims = InputMethodService::class.java
